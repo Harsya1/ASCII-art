@@ -1,21 +1,21 @@
 import type { AsciiConfig, BloomConfig, FireworkPalette } from '../types/config';
 
 export const DEFAULT_ASCII_CONFIG: AsciiConfig = {
-  cellWidth: 6,
-  cellHeight: 8,
+  cellWidth: 4,
+  cellHeight: 6,
   ramp: ' .,:;-~=+*vxo%#&W@',
   edgeChars: '-|/\\',
-  edgeThreshold: 0.22,
+  edgeThreshold: 0.58,
   enableEdges: true,
-  ditherStrength: 0.45,
-  // Linear-sRGB midnight indigo (encoded to sRGB via OutputPass)
-  bgTint: [0.002, 0.0035, 0.011],
+  ditherStrength: 0.18,
+  // Deep linear-sRGB velvet night tint (encoded to sRGB via OutputPass)
+  bgTint: [0.0014, 0.0024, 0.0075],
 };
 
 export const DEFAULT_BLOOM_CONFIG: BloomConfig = {
-  preStrength: 0.55,
-  preRadius: 0.45,
-  preThreshold: 0.72,
+  preStrength: 0.42,
+  preRadius: 0.35,
+  preThreshold: 0.82,
 };
 
 export const CELL_PRESETS = {

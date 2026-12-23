@@ -57,12 +57,17 @@ void main() {
 
   float rawB = hybridBrightness(cellColor);
   float dither = bayer4x4(cellIdx) * (uDitherStrength / max(uRampLen, 1.0));
-  float bright = clamp(pow(clamp(rawB, 0.0, 1.5), 0.72) * 1.1 + dither, 0.0, 0.999);
+  // Keep deep midnight sky free of dither speckles while preserving faint stars & reflections
+  float bright = rawB < 0.032
+    ? 0.0
+    : clamp(pow(clamp(rawB, 0.0, 1.5), 0.78) * 1.05 + dither, 0.0, 0.999);
 
   float atlasRow = 0.0;
   float glyphIdx = floor(bright * uRampLen);
 
-  if (uEnableEdges > 0.5 && rawB < 1.15) {
+  // Restrict Sobel directional glyphs to structural dark silhouettes so bright windows,
+  // moon crescents, and water reflections stay crisp instead of turning into slash noise
+  if (uEnableEdges > 0.5 && rawB > 0.035 && rawB < 0.36) {
     float tl = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2(-cellStep.x,  cellStep.y)).rgb);
     float tc = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2( 0.0,         cellStep.y)).rgb);
     float tr = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2( cellStep.x,  cellStep.y)).rgb);
@@ -111,13 +116,13 @@ export function createAsciiShaderDefinition() {
       tDiffuse: { value: null as THREE.Texture | null },
       tAtlas: { value: null as THREE.Texture | null },
       uResolution: { value: new THREE.Vector2(1, 1) },
-      uCellSize: { value: new THREE.Vector2(6, 8) },
+      uCellSize: { value: new THREE.Vector2(4, 6) },
       uRampLen: { value: 18 },
       uAtlasCols: { value: 18 },
-      uEdgeThreshold: { value: 0.22 },
+      uEdgeThreshold: { value: 0.58 },
       uEnableEdges: { value: 1 },
-      uDitherStrength: { value: 0.45 },
-      uBgTint: { value: new THREE.Vector3(0.002, 0.0035, 0.011) },
+      uDitherStrength: { value: 0.18 },
+      uBgTint: { value: new THREE.Vector3(0.0014, 0.0024, 0.0075) },
     },
     vertexShader: ASCII_VERTEX_SHADER,
     fragmentShader: ASCII_FRAGMENT_SHADER,
