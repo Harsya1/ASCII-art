@@ -5,4 +5,4 @@ Read this file FIRST; load only the `SKILL.md` rows relevant to the task.
 
 | slug | description | lines | refs |
 |---|---|---|---|
-| ascii-fireworks-city | Use when working on ascii-fireworks-city (Three.js). | 56 | 0 |
+| ascii-fireworks-city | Use when working on ascii-fireworks-city (Three.js). | 59 | 0 |
