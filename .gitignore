@@ -1,5 +1,6 @@
 node_modules/
 dist/
 .dist/
+.dont-leak-cache/
 *.local
 .DS_Store
