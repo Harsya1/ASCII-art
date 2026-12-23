@@ -2,5 +2,7 @@ node_modules/
 dist/
 .dist/
 .dont-leak-cache/
+.agents/
+RESEARCH_*.md
 *.local
 .DS_Store
