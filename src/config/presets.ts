@@ -8,7 +8,8 @@ export const DEFAULT_ASCII_CONFIG: AsciiConfig = {
   edgeThreshold: 0.22,
   enableEdges: true,
   ditherStrength: 0.45,
-  bgTint: [0.012, 0.018, 0.048],
+  // Linear-sRGB midnight indigo (encoded to sRGB via OutputPass)
+  bgTint: [0.002, 0.0035, 0.011],
 };
 
 export const DEFAULT_BLOOM_CONFIG: BloomConfig = {

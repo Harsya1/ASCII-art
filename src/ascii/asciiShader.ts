@@ -23,19 +23,13 @@ uniform vec3 uBgTint;
 
 varying vec2 vUv;
 
+// Loop-free arithmetic 4x4 Bayer matrix normalized to [-0.5, +0.5)
 float bayer4x4(vec2 cellCoord) {
-  int x = int(mod(cellCoord.x, 4.0));
-  int y = int(mod(cellCoord.y, 4.0));
-  int idx = y * 4 + x;
-  float m[16];
-  m[0]=0.0;  m[1]=8.0;  m[2]=2.0;  m[3]=10.0;
-  m[4]=12.0; m[5]=4.0;  m[6]=14.0; m[7]=6.0;
-  m[8]=3.0;  m[9]=11.0; m[10]=1.0; m[11]=9.0;
-  m[12]=15.0;m[13]=7.0; m[14]=13.0;m[15]=5.0;
-  for (int i = 0; i < 16; i++) {
-    if (i == idx) return (m[i] / 16.0) - 0.5;
-  }
-  return 0.0;
+  vec2 p = mod(floor(cellCoord), 4.0);
+  vec2 low = mod(p, 2.0);
+  vec2 high = floor(p * 0.5);
+  float v = low.y * 4.0 + abs(low.x - low.y) * 8.0 + high.y + abs(high.x - high.y) * 2.0;
+  return (v / 16.0) - 0.5;
 }
 
 float hybridBrightness(vec3 c) {
@@ -49,9 +43,8 @@ void main() {
   vec2 cellIdx = floor(pixelPos / uCellSize);
   vec2 localUv = fract(pixelPos / uCellSize);
 
-  vec2 gridCount = max(floor(uResolution / uCellSize), vec2(1.0));
-  vec2 cellStep = 1.0 / gridCount;
-  vec2 cellCenterUv = (cellIdx + 0.5) * cellStep;
+  vec2 cellStep = uCellSize / max(uResolution, vec2(1.0));
+  vec2 cellCenterUv = clamp((cellIdx + 0.5) * cellStep, vec2(0.0), vec2(1.0));
 
   vec2 q = cellStep * 0.25;
   vec3 c0 = texture2D(tDiffuse, cellCenterUv + vec2(-q.x, -q.y)).rgb;
@@ -86,10 +79,10 @@ void main() {
     if (edgeMag > uEdgeThreshold) {
       float deg = mod(degrees(atan(gy, gx)) + 180.0, 180.0);
       atlasRow = 1.0;
-      if (deg < 22.5 || deg >= 157.5)      glyphIdx = 1.0;
-      else if (deg < 67.5)                 glyphIdx = 3.0;
-      else if (deg < 112.5)                glyphIdx = 0.0;
-      else                                 glyphIdx = 2.0;
+      if (deg < 22.5 || deg >= 157.5)      glyphIdx = 1.0; // '|'
+      else if (deg < 67.5)                 glyphIdx = 2.0; // '/'
+      else if (deg < 112.5)                glyphIdx = 0.0; // '-'
+      else                                 glyphIdx = 3.0; // '\\'
     }
   }
 
@@ -104,8 +97,9 @@ void main() {
   float peak = max(max(cellColor.r, cellColor.g), cellColor.b);
   vec3 normColor = cellColor / max(peak, 0.0001);
   vec3 vividColor = mix(cellColor, normColor * pow(min(peak, 1.0), 0.8), 0.35);
-  vec3 finalFg = mix(vividColor, vec3(1.0, 0.98, 0.92), smoothstep(1.0, 2.3, peak));
-  vec3 finalBg = uBgTint + min(cellColor, vec3(1.0)) * 0.09;
+  vec3 hdrBoosted = vividColor * max(1.0, min(peak, 1.8));
+  vec3 finalFg = mix(hdrBoosted, vec3(2.2, 2.15, 2.0), smoothstep(1.0, 2.5, peak));
+  vec3 finalBg = uBgTint + min(cellColor, vec3(1.0)) * 0.05;
 
   gl_FragColor = vec4(mix(finalBg, finalFg, mask), 1.0);
 }
@@ -123,7 +117,7 @@ export function createAsciiShaderDefinition() {
       uEdgeThreshold: { value: 0.22 },
       uEnableEdges: { value: 1 },
       uDitherStrength: { value: 0.45 },
-      uBgTint: { value: new THREE.Vector3(0.012, 0.018, 0.048) },
+      uBgTint: { value: new THREE.Vector3(0.002, 0.0035, 0.011) },
     },
     vertexShader: ASCII_VERTEX_SHADER,
     fragmentShader: ASCII_FRAGMENT_SHADER,
