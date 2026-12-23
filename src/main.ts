@@ -35,8 +35,12 @@ function bootstrap(): void {
   }
 
   const getDpr = () => Math.min(window.devicePixelRatio || 1, 2);
-  renderer.setPixelRatio(getDpr());
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  const initWidth = Math.max(window.innerWidth, 1);
+  const initHeight = Math.max(window.innerHeight, 1);
+  const initDpr = getDpr();
+
+  renderer.setPixelRatio(initDpr);
+  renderer.setSize(initWidth, initHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.1;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -46,17 +50,18 @@ function bootstrap(): void {
   scene.background = new THREE.Color('#02040d');
 
   const camera = new THREE.PerspectiveCamera(
-    55,
-    Math.max(window.innerWidth, 1) / Math.max(window.innerHeight, 1),
+    54,
+    initWidth / initHeight,
     0.1,
-    1000,
+    600,
   );
-  camera.position.set(0, 14, 48);
-  camera.lookAt(0, 12, 0);
+  // Locked cinematic framing keeps pixel-detailed ASCII architecture 100% flicker-free
+  camera.position.set(0, 10.5, 56);
+  camera.lookAt(0, 16, -16);
 
   const sky = createNightSky();
   const city = createNightCity();
-  const water = createNightWater();
+  const water = createNightWater(initWidth, initHeight, initDpr);
   const fireworks = createFireworksSystem();
 
   scene.add(sky.group, city.group, water.group, fireworks.group);
@@ -97,6 +102,7 @@ function bootstrap(): void {
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(dpr);
     renderer.setSize(width, height);
+    water.resize(width, height, dpr);
     pipeline.resize(width, height, dpr);
   };
   window.addEventListener('resize', handleResize);
@@ -112,12 +118,16 @@ function bootstrap(): void {
     const dt = Math.min(clock.getDelta(), 0.05);
     if (!paused) {
       elapsed += dt;
-      sky.update(dt, elapsed);
+
       fireworks.update(dt, elapsed);
+      sky.syncBurstLights(fireworks.activeBursts);
       city.syncBurstLights(fireworks.activeBursts);
+      sky.update(dt, elapsed);
       city.update(dt, elapsed);
       water.update(dt, elapsed);
     }
+
+    water.renderReflection(renderer, scene, camera);
     pipeline.composer.render(dt);
   };
 
