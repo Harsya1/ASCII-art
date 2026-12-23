@@ -12,15 +12,116 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #02040d;
-  color: #e6ecff;
+  background: #040309;
+  color: #f1eee6;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+#app {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 canvas {
   display: block;
-  width: 100%;
-  height: 100%;
   image-rendering: crisp-edges;
   image-rendering: pixelated;
+  outline: none;
+  touch-action: none;
+  cursor: grab;
+}
+
+canvas:active {
+  cursor: grabbing;
+}
+
+.hud {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 28px);
+  padding: 8px 10px;
+  border: 1px solid rgba(241, 238, 230, 0.14);
+  border-radius: 10px;
+  background: rgba(8, 7, 16, 0.72);
+  backdrop-filter: blur(8px);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.hud.hud-hidden {
+  display: none;
+}
+
+.hud-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hud-divider {
+  width: 1px;
+  height: 16px;
+  background: rgba(241, 238, 230, 0.14);
+}
+
+.hud-btn {
+  padding: 4px 8px;
+  border: 1px solid rgba(241, 238, 230, 0.16);
+  border-radius: 6px;
+  background: rgba(241, 238, 230, 0.05);
+  color: rgba(241, 238, 230, 0.78);
+  font: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.hud-btn:hover {
+  background: rgba(241, 238, 230, 0.14);
+  color: #fff;
+}
+
+.hud-btn.active {
+  background: rgba(255, 209, 102, 0.2);
+  border-color: rgba(255, 209, 102, 0.6);
+  color: #fff6d6;
+}
+
+.hud-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(241, 238, 230, 0.72);
+}
+
+.hud-range {
+  width: 68px;
+  accent-color: #ffd166;
+  cursor: pointer;
+}
+
+.hud-hint {
+  position: fixed;
+  left: 14px;
+  bottom: 14px;
+  z-index: 10;
+  padding: 5px 9px;
+  border: 1px solid rgba(241, 238, 230, 0.1);
+  border-radius: 8px;
+  background: rgba(8, 7, 16, 0.56);
+  color: rgba(241, 238, 230, 0.58);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.hud-hint.hud-hidden {
+  display: none;
 }
