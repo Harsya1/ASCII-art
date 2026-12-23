@@ -1,32 +1,31 @@
-import type { AsciiConfig, BloomConfig, FireworkPalette } from '../types/config';
+import type { AsciiConfig, FireworkPalette } from '../types/config';
+
+export const RAMP_DETAILED =
+  " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+
+export const RAMP_CLASSIC = ' .:-=+*#%@';
+
+export const SCENE_FAR = 46;
 
 export const DEFAULT_ASCII_CONFIG: AsciiConfig = {
-  cellWidth: 4,
-  cellHeight: 6,
-  ramp: ' .,:;-~=+*vxo%#&W@',
-  edgeChars: '-|/\\',
-  edgeThreshold: 0.58,
-  enableEdges: true,
-  ditherStrength: 0.18,
-  // Deep linear-sRGB velvet night tint (encoded to sRGB via OutputPass)
-  bgTint: [0.0014, 0.0024, 0.0075],
+  charset: 'detailed',
+  colorMode: 'true',
+  density: 7,
+  edges: 0.3,
+  dither: 0.6,
+  contrast: 1.12,
+  exposure: 1.85,
+  backdrop: 0.14,
+  invert: false,
+  ink: '#f1eee6',
+  shadow: '#1d2430',
+  background: '#040309',
 };
 
-export const DEFAULT_BLOOM_CONFIG: BloomConfig = {
-  preStrength: 0.42,
-  preRadius: 0.35,
-  preThreshold: 0.82,
-};
-
-export const CELL_PRESETS = {
-  micro: { cellWidth: 4, cellHeight: 6 },
-  balanced: { cellWidth: 6, cellHeight: 8 },
-  retro: { cellWidth: 8, cellHeight: 10 },
-} as const;
-
-export const FIREWORK_PALETTES: FireworkPalette[] = [
-  { name: 'Royal Gold & Sakura', colors: ['#FFF7D6', '#FFD166', '#FF4D8D'] },
-  { name: 'Cyber Aqua & Violet', colors: ['#E0FFFF', '#00F5D4', '#4361EE', '#B5179E'] },
+export const FIREWORK_PALETTES: readonly FireworkPalette[] = [
+  { name: 'Royal Gold & Sakura', colors: ['#FFF6D6', '#FFD166', '#FF4D8D'] },
+  { name: 'Cyber Aqua & Amethyst', colors: ['#E0FFFF', '#00F5D4', '#5A7DFF', '#D946EF'] },
   { name: 'Festival Crimson & Amber', colors: ['#FFF0C2', '#FF9F1C', '#FF2A54'] },
   { name: 'Emerald & Ice', colors: ['#FFFFFF', '#06D6A0', '#4CC9F0'] },
+  { name: 'Sunset Peach & Violet', colors: ['#FFE8D6', '#FF7B54', '#C77DFF'] },
 ];

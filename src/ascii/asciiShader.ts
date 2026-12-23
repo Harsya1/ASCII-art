@@ -1,130 +1,296 @@
 import * as THREE from 'three';
 
-export const ASCII_VERTEX_SHADER = /* glsl */ `
-varying vec2 vUv;
+export const ASCII_QUAD_VERTEX_SHADER = /* glsl */ `
+out vec2 vUv;
 
 void main() {
   vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  gl_Position = vec4(position.xy, 0.0, 1.0);
 }
 `;
 
-export const ASCII_FRAGMENT_SHADER = /* glsl */ `
-uniform sampler2D tDiffuse;
-uniform sampler2D tAtlas;
-uniform vec2 uResolution;
-uniform vec2 uCellSize;
-uniform float uRampLen;
-uniform float uAtlasCols;
-uniform float uEdgeThreshold;
-uniform float uEnableEdges;
-uniform float uDitherStrength;
-uniform vec3 uBgTint;
+/**
+ * WebGL2 GLSL 300 es 4-mode ASCII / Quadrant-Blocks / Braille post-processing shader.
+ * Reads exact sub-cell texels from an HDR HalfFloat scene target (RGB = linear HDR,
+ * A = normalized depth 1 - dist/FAR), applies filmic exposure + gamma, then renders
+ * from the unified 32x12 glyph atlas via exact integer texelFetch.
+ */
+export const ASCII_QUAD_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+precision highp int;
 
-varying vec2 vUv;
+uniform sampler2D uScene;
+uniform sampler2D uAtlas;
+uniform vec2 uCell;
+uniform vec2 uSub;
+uniform int uMode;       // 0 = ramp+edges, 1 = braille (2x4), 2 = quadrant blocks+shades (2x2)
+uniform int uColorMode;  // 0 = mono, 1 = duotone, 2 = true color
+uniform int uRampN;
+uniform int uInvert;
+uniform vec3 uInk;
+uniform vec3 uInk2;
+uniform vec3 uBg;
+uniform float uEdge;
+uniform float uDither;
+uniform float uContrast;
+uniform float uExposure;
+uniform float uBackdrop;
 
-// Loop-free arithmetic 4x4 Bayer matrix normalized to [-0.5, +0.5)
-float bayer4x4(vec2 cellCoord) {
-  vec2 p = mod(floor(cellCoord), 4.0);
-  vec2 low = mod(p, 2.0);
-  vec2 high = floor(p * 0.5);
-  float v = low.y * 4.0 + abs(low.x - low.y) * 8.0 + high.y + abs(high.x - high.y) * 2.0;
-  return (v / 16.0) - 0.5;
+out vec4 fragColor;
+
+const float PI = 3.14159265;
+
+vec3 expose(vec3 linearRgb) {
+  vec3 c = max(linearRgb, 0.0);
+  c = 1.0 - exp(-c * uExposure);
+  return pow(c, vec3(0.4545));
 }
 
-float hybridBrightness(vec3 c) {
-  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  float maxC = max(max(c.r, c.g), c.b);
-  return mix(luma, maxC, 0.65);
+float lum(vec3 c) {
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float tone(float l) {
+  l = clamp((l - 0.1) / 0.9, 0.0, 1.0);
+  l = clamp((l - 0.5) * uContrast + 0.5, 0.0, 1.0);
+  return uInvert == 1 ? 1.0 - l : l;
+}
+
+// Loop-free integer 4x4 Bayer threshold in (0, 1)
+float bayer(ivec2 p) {
+  int x = p.x & 3;
+  int y = p.y & 3;
+  int x0 = x & 1;
+  int y0 = y & 1;
+  int x1 = x >> 1;
+  int y1 = y >> 1;
+  int v = y0 * 4 + (x0 ^ y0) * 8 + y1 + (x1 ^ y1) * 2;
+  return (float(v) + 0.5) / 16.0;
+}
+
+float fetchGlyph(int idx, ivec2 localPx, ivec2 cell) {
+  return texelFetch(
+    uAtlas,
+    ivec2((idx % 32) * cell.x + localPx.x, (idx / 32) * cell.y + localPx.y),
+    0
+  ).a;
+}
+
+vec3 paint(vec3 c, float l) {
+  if (uColorMode == 2) {
+    float m = max(c.r, max(c.g, c.b));
+    return mix(c, c / max(m, 0.06), 0.6);
+  }
+  if (uColorMode == 1) {
+    return mix(uInk2, uInk, l);
+  }
+  return uInk;
 }
 
 void main() {
-  vec2 pixelPos = vUv * uResolution;
-  vec2 cellIdx = floor(pixelPos / uCellSize);
-  vec2 localUv = fract(pixelPos / uCellSize);
+  ivec2 cell = max(ivec2(round(uCell)), ivec2(1));
+  ivec2 sub = max(ivec2(round(uSub)), ivec2(1));
+  ivec2 fc = ivec2(gl_FragCoord.xy);
+  ivec2 cb = fc / cell;
+  // Flip local Y so row 0 of canvas atlas maps to top of cell on screen
+  ivec2 l = ivec2(fc.x - cb.x * cell.x, cell.y - 1 - (fc.y - cb.y * cell.y));
+  ivec2 base = cb * sub;
+  ivec2 sceneMax = textureSize(uScene, 0) - ivec2(1);
 
-  vec2 cellStep = uCellSize / max(uResolution, vec2(1.0));
-  vec2 cellCenterUv = clamp((cellIdx + 0.5) * cellStep, vec2(0.0), vec2(1.0));
+  vec3 s[8];
+  float L[8];
+  vec3 avg = vec3(0.0);
+  int n = max(sub.x * sub.y, 1);
 
-  vec2 q = cellStep * 0.25;
-  vec3 c0 = texture2D(tDiffuse, cellCenterUv + vec2(-q.x, -q.y)).rgb;
-  vec3 c1 = texture2D(tDiffuse, cellCenterUv + vec2( q.x, -q.y)).rgb;
-  vec3 c2 = texture2D(tDiffuse, cellCenterUv + vec2(-q.x,  q.y)).rgb;
-  vec3 c3 = texture2D(tDiffuse, cellCenterUv + vec2( q.x,  q.y)).rgb;
-  vec3 avgCol = (c0 + c1 + c2 + c3) * 0.25;
-  vec3 peakCol = max(max(c0, c1), max(c2, c3));
-  vec3 cellColor = mix(avgCol, peakCol, 0.45);
-
-  float rawB = hybridBrightness(cellColor);
-  float dither = bayer4x4(cellIdx) * (uDitherStrength / max(uRampLen, 1.0));
-  // Keep deep midnight sky free of dither speckles while preserving faint stars & reflections
-  float bright = rawB < 0.032
-    ? 0.0
-    : clamp(pow(clamp(rawB, 0.0, 1.5), 0.78) * 1.05 + dither, 0.0, 0.999);
-
-  float atlasRow = 0.0;
-  float glyphIdx = floor(bright * uRampLen);
-
-  // Restrict Sobel directional glyphs to structural dark silhouettes so bright windows,
-  // moon crescents, and water reflections stay crisp instead of turning into slash noise
-  if (uEnableEdges > 0.5 && rawB > 0.035 && rawB < 0.36) {
-    float tl = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2(-cellStep.x,  cellStep.y)).rgb);
-    float tc = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2( 0.0,         cellStep.y)).rgb);
-    float tr = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2( cellStep.x,  cellStep.y)).rgb);
-    float ml = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2(-cellStep.x,  0.0       )).rgb);
-    float mr = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2( cellStep.x,  0.0       )).rgb);
-    float bl = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2(-cellStep.x, -cellStep.y)).rgb);
-    float bc = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2( 0.0,        -cellStep.y)).rgb);
-    float br = hybridBrightness(texture2D(tDiffuse, cellCenterUv + vec2( cellStep.x, -cellStep.y)).rgb);
-
-    float gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
-    float gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
-    float edgeMag = length(vec2(gx, gy));
-
-    if (edgeMag > uEdgeThreshold) {
-      float deg = mod(degrees(atan(gy, gx)) + 180.0, 180.0);
-      atlasRow = 1.0;
-      if (deg < 22.5 || deg >= 157.5)      glyphIdx = 1.0; // '|'
-      else if (deg < 67.5)                 glyphIdx = 2.0; // '/'
-      else if (deg < 112.5)                glyphIdx = 0.0; // '-'
-      else                                 glyphIdx = 3.0; // '\\'
+  for (int j = 0; j < 4; j++) {
+    for (int i = 0; i < 2; i++) {
+      int k = j * 2 + i;
+      if (i < sub.x && j < sub.y) {
+        ivec2 sp = clamp(base + ivec2(i, j), ivec2(0), sceneMax);
+        vec3 c = expose(texelFetch(uScene, sp, 0).rgb);
+        s[k] = c;
+        L[k] = tone(lum(c));
+        avg += c;
+      } else {
+        s[k] = vec3(0.0);
+        L[k] = 0.0;
+      }
     }
   }
+  avg /= float(n);
+  float La = tone(lum(avg));
+  vec3 bg = mix(uBg, uColorMode == 2 ? avg : uBg, uBackdrop);
 
-  float uMin = glyphIdx / uAtlasCols;
-  float vRowTop = 1.0 - (atlasRow / 2.0);
-  vec2 atlasUv = vec2(
-    uMin + localUv.x / uAtlasCols,
-    vRowTop - (1.0 - localUv.y) * 0.5
-  );
+  vec3 col;
 
-  float mask = texture2D(tAtlas, atlasUv).r;
-  float peak = max(max(cellColor.r, cellColor.g), cellColor.b);
-  vec3 normColor = cellColor / max(peak, 0.0001);
-  vec3 vividColor = mix(cellColor, normColor * pow(min(peak, 1.0), 0.8), 0.35);
-  vec3 hdrBoosted = vividColor * max(1.0, min(peak, 1.8));
-  vec3 finalFg = mix(hdrBoosted, vec3(2.2, 2.15, 2.0), smoothstep(1.0, 2.5, peak));
-  vec3 finalBg = uBgTint + min(cellColor, vec3(1.0)) * 0.05;
+  if (uMode == 2) {
+    // 2x2 Quadrant Blocks + Bayer Shade Dithering (2 independent colors per sharp cell!)
+    vec3 q0 = s[2];
+    vec3 q1 = s[3];
+    vec3 q2 = s[0];
+    vec3 q3 = s[1];
+    float a0 = tone(lum(q0));
+    float a1 = tone(lum(q1));
+    float a2 = tone(lum(q2));
+    float a3 = tone(lum(q3));
+    float m = (a0 + a1 + a2 + a3) * 0.25;
+    float spread = max(max(a0, a1), max(a2, a3)) - min(min(a0, a1), min(a2, a3));
 
-  gl_FragColor = vec4(mix(finalBg, finalFg, mask), 1.0);
+    vec3 fcol;
+    vec3 bcol;
+    int idx;
+    vec3 cavg = uColorMode == 2 ? avg : mix(uInk2, uInk, La);
+    if (uColorMode == 0) cavg = uInk * La;
+    if (uColorMode == 1) cavg = mix(uBg, cavg, smoothstep(0.0, 0.2, La));
+
+    if (spread > 0.22) {
+      int bits =
+        (a0 > m ? 1 : 0) |
+        (a1 > m ? 2 : 0) |
+        (a2 > m ? 4 : 0) |
+        (a3 > m ? 8 : 0);
+
+      vec3 f = vec3(0.0);
+      vec3 b = vec3(0.0);
+      float fn = 0.0;
+      float bn = 0.0;
+      float fl = 0.0;
+      float bl = 0.0;
+
+      if (a0 > m) { f += q0; fn += 1.0; fl += a0; } else { b += q0; bn += 1.0; bl += a0; }
+      if (a1 > m) { f += q1; fn += 1.0; fl += a1; } else { b += q1; bn += 1.0; bl += a1; }
+      if (a2 > m) { f += q2; fn += 1.0; fl += a2; } else { b += q2; bn += 1.0; bl += a2; }
+      if (a3 > m) { f += q3; fn += 1.0; fl += a3; } else { b += q3; bn += 1.0; bl += a3; }
+
+      f /= max(fn, 1.0);
+      b /= max(bn, 1.0);
+      fl /= max(fn, 1.0);
+      bl /= max(bn, 1.0);
+
+      if (uColorMode != 2) {
+        f = uColorMode == 0 ? uInk * fl : mix(uInk2, uInk, fl);
+        b = uColorMode == 0
+          ? uInk * bl
+          : mix(uBg, mix(uInk2, uInk, bl), smoothstep(0.0, 0.2, bl));
+      }
+
+      fcol = f;
+      bcol = b;
+      idx = 357 + bits;
+    } else {
+      float mx = max(cavg.r, max(cavg.g, cavg.b));
+      fcol = uColorMode == 2
+        ? (cavg / max(mx, 0.05)) * min(1.0, mx * 1.6 + 0.25)
+        : (uColorMode == 1 ? mix(uInk2, uInk, min(1.0, La * 1.3 + 0.2)) : uInk);
+      bcol = uBg;
+      float tv = uColorMode == 2 ? mx / max(min(1.0, mx * 1.6 + 0.25), 0.05) : La;
+      float dl = (bayer(cb) - 0.5) * uDither;
+      int lv = int(clamp(floor(tv * 4.0 + 0.5 + dl), 0.0, 4.0));
+      idx = lv == 0 ? 357 : (lv == 4 ? 372 : 372 + lv);
+    }
+
+    float g = fetchGlyph(idx, l, cell);
+    col = mix(bcol, fcol, g);
+    if (idx == 357) col = bcol;
+  } else if (uMode == 1) {
+    // 2x4 Braille dot matrix with ordered dithering
+    int bitOf[8] = int[8](64, 128, 4, 32, 2, 16, 1, 8);
+    int bits = 0;
+    vec3 f = vec3(0.0);
+    float fn = 0.0;
+    for (int k = 0; k < 8; k++) {
+      ivec2 sp = base + ivec2(k & 1, k >> 1);
+      float th = mix(0.5, bayer(sp), uDither) * 0.92 + 0.03;
+      if (L[k] > th) {
+        bits |= bitOf[k];
+        f += s[k];
+        fn += 1.0;
+      }
+    }
+    f = fn > 0.0 ? f / fn : avg;
+    float g = fetchGlyph(101 + bits, l, cell);
+    vec3 c = paint(f, max(La, 0.35));
+    col = mix(bg, c, g);
+  } else {
+    // 70-step Detailed / 10-step Classic Ramp + organic Depth-Luminance Sobel edges
+    vec2 tx = 1.0 / vec2(textureSize(uScene, 0));
+    vec2 cc = (vec2(cb * sub) + vec2(sub) * 0.5) * tx;
+    vec2 d = vec2(sub) * tx;
+
+    float e[9];
+    for (int j = 0; j < 3; j++) {
+      for (int i = 0; i < 3; i++) {
+        vec4 t = texture(uScene, cc + vec2(float(i - 1), float(j - 1)) * d);
+        e[j * 3 + i] = tone(lum(expose(t.rgb))) + t.a * 0.35;
+      }
+    }
+
+    float gx = (e[2] + 2.0 * e[5] + e[8]) - (e[0] + 2.0 * e[3] + e[6]);
+    float gy = (e[6] + 2.0 * e[7] + e[8]) - (e[0] + 2.0 * e[1] + e[2]);
+    vec2 gp = vec2(gx / float(cell.x), gy / float(cell.y));
+    float G = length(vec2(gx, gy)) * 0.25;
+
+    float dl = (bayer(cb) - 0.5) * uDither;
+    int idx = int(clamp(La * float(uRampN - 1) + 0.5 + dl, 0.0, float(uRampN - 1)));
+    float lv = La;
+    vec3 src = avg;
+
+    float localMax = max(e[4], max(max(e[1], e[7]), max(e[3], e[5])));
+    if (uEdge > 0.0 && G > mix(0.9, 0.12, uEdge) && localMax > 0.12) {
+      float a = atan(gp.y, gp.x);
+      if (a < 0.0) a += PI;
+      int bin = int(floor((a / PI) * 4.0 + 0.5)) & 3;
+      if (bin == 0) {
+        idx = 96; // '|'
+      } else if (bin == 2) {
+        idx = (gy > 0.0) == (uInvert == 0) ? 100 : 97; // '_' or '-'
+      } else if (bin == 1) {
+        idx = 99; // '\\'
+      } else {
+        idx = 98; // '/'
+      }
+
+      vec4 t2 = texture(uScene, cc + normalize(vec2(gx, gy)) * d);
+      vec3 t2Col = expose(t2.rgb);
+      vec3 bright = lum(t2Col) > lum(avg) ? t2Col : avg;
+      src = uInvert == 1 ? (lum(t2Col) < lum(avg) ? t2Col : avg) : bright;
+      lv = max(La, uInvert == 1 ? 0.75 : tone(lum(bright)));
+    }
+
+    float g = fetchGlyph(idx, l, cell);
+    vec3 c = paint(src, lv);
+    c *= uColorMode == 1 ? 1.0 : (0.5 + 0.5 * lv);
+    col = mix(bg, c, g);
+  }
+
+  fragColor = vec4(col, 1.0);
 }
 `;
 
-export function createAsciiShaderDefinition() {
-  return {
+export function createAsciiQuadMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    depthTest: false,
+    depthWrite: false,
     uniforms: {
-      tDiffuse: { value: null as THREE.Texture | null },
-      tAtlas: { value: null as THREE.Texture | null },
-      uResolution: { value: new THREE.Vector2(1, 1) },
-      uCellSize: { value: new THREE.Vector2(4, 6) },
-      uRampLen: { value: 18 },
-      uAtlasCols: { value: 18 },
-      uEdgeThreshold: { value: 0.58 },
-      uEnableEdges: { value: 1 },
-      uDitherStrength: { value: 0.18 },
-      uBgTint: { value: new THREE.Vector3(0.0014, 0.0024, 0.0075) },
+      uScene: { value: null as THREE.Texture | null },
+      uAtlas: { value: null as THREE.Texture | null },
+      uCell: { value: new THREE.Vector2(4, 7) },
+      uSub: { value: new THREE.Vector2(1, 2) },
+      uMode: { value: 0 },
+      uColorMode: { value: 2 },
+      uRampN: { value: 70 },
+      uInvert: { value: 0 },
+      uInk: { value: new THREE.Color('#f1eee6') },
+      uInk2: { value: new THREE.Color('#1d2430') },
+      uBg: { value: new THREE.Color('#040309') },
+      uEdge: { value: 0.3 },
+      uDither: { value: 0.6 },
+      uContrast: { value: 1.12 },
+      uExposure: { value: 1.85 },
+      uBackdrop: { value: 0.14 },
     },
-    vertexShader: ASCII_VERTEX_SHADER,
-    fragmentShader: ASCII_FRAGMENT_SHADER,
-  };
+    vertexShader: ASCII_QUAD_VERTEX_SHADER,
+    fragmentShader: ASCII_QUAD_FRAGMENT_SHADER,
+  });
 }
