@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -8,10 +9,11 @@ import { createPixelGlyphAtlas, type GlyphAtlasResult } from '../ascii/glyphAtla
 import type { AsciiConfig, BloomConfig } from '../types/config';
 
 export interface AsciiPipeline {
-  composer: EffectComposer;
-  bloomPass: UnrealBloomPass;
-  asciiPass: ShaderPass;
-  atlas: GlyphAtlasResult;
+  readonly composer: EffectComposer;
+  readonly bloomPass: UnrealBloomPass;
+  readonly asciiPass: ShaderPass;
+  readonly outputPass: OutputPass;
+  readonly atlas: GlyphAtlasResult;
   resize(width: number, height: number, dpr: number): void;
   updateAsciiConfig(config: Partial<AsciiConfig>, dpr: number): void;
   dispose(): void;
@@ -24,80 +26,123 @@ export function createAsciiPipeline(
   asciiConfig: AsciiConfig,
   bloomConfig: BloomConfig,
 ): AsciiPipeline {
-  const drawingSize = new THREE.Vector2();
-  renderer.getDrawingBufferSize(drawingSize);
+  const config: AsciiConfig = {
+    ...asciiConfig,
+    bgTint: [...asciiConfig.bgTint],
+  };
 
-  const renderTarget = new THREE.WebGLRenderTarget(
-    Math.max(1, drawingSize.x),
-    Math.max(1, drawingSize.y),
-    {
-      type: THREE.HalfFloatType,
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-    },
-  );
-
-  const composer = new EffectComposer(renderer, renderTarget);
+  // EffectComposer natively creates a HalfFloatType render target matched to renderer size * dpr
+  const composer = new EffectComposer(renderer);
   const renderPass = new RenderPass(scene, camera);
   composer.addPass(renderPass);
 
+  const drawingSize = new THREE.Vector2();
+  renderer.getDrawingBufferSize(drawingSize);
+
   const bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(drawingSize.x, drawingSize.y),
+    new THREE.Vector2(Math.max(1, drawingSize.x), Math.max(1, drawingSize.y)),
     bloomConfig.preStrength,
     bloomConfig.preRadius,
     bloomConfig.preThreshold,
   );
   composer.addPass(bloomPass);
 
-  const atlas = createPixelGlyphAtlas({
-    ramp: asciiConfig.ramp,
-    edgeChars: asciiConfig.edgeChars,
+  let atlas = createPixelGlyphAtlas({
+    ramp: config.ramp,
+    edgeChars: config.edgeChars,
   });
 
   const asciiPass = new ShaderPass(createAsciiShaderDefinition());
-  asciiPass.uniforms.tAtlas.value = atlas.texture;
-  asciiPass.uniforms.uRampLen.value = atlas.rampLen;
-  asciiPass.uniforms.uAtlasCols.value = atlas.cols;
-  asciiPass.uniforms.uEdgeThreshold.value = asciiConfig.edgeThreshold;
-  asciiPass.uniforms.uEnableEdges.value = asciiConfig.enableEdges ? 1 : 0;
-  asciiPass.uniforms.uDitherStrength.value = asciiConfig.ditherStrength;
-  asciiPass.uniforms.uBgTint.value.set(...asciiConfig.bgTint);
+  const applyAtlasUniforms = (currentAtlas: GlyphAtlasResult) => {
+    asciiPass.uniforms.tAtlas.value = currentAtlas.texture;
+    asciiPass.uniforms.uRampLen.value = currentAtlas.rampLen;
+    asciiPass.uniforms.uAtlasCols.value = currentAtlas.cols;
+  };
+  applyAtlasUniforms(atlas);
+
+  const applyScalarUniforms = (dpr: number) => {
+    asciiPass.uniforms.uCellSize.value.set(
+      Math.max(2, Math.round(config.cellWidth * dpr)),
+      Math.max(2, Math.round(config.cellHeight * dpr)),
+    );
+    asciiPass.uniforms.uEdgeThreshold.value = config.edgeThreshold;
+    asciiPass.uniforms.uEnableEdges.value = config.enableEdges ? 1 : 0;
+    asciiPass.uniforms.uDitherStrength.value = config.ditherStrength;
+    asciiPass.uniforms.uBgTint.value.set(...config.bgTint);
+  };
+  applyScalarUniforms(renderer.getPixelRatio());
+  asciiPass.uniforms.uResolution.value.copy(drawingSize);
   composer.addPass(asciiPass);
 
-  const syncResolution = (width: number, height: number, dpr: number) => {
-    composer.setPixelRatio(dpr);
-    composer.setSize(width, height);
-    const buf = new THREE.Vector2();
-    renderer.getDrawingBufferSize(buf);
-    asciiPass.uniforms.uResolution.value.copy(buf);
+  // Applies renderer.toneMapping (ACESFilmic) + Linear -> sRGB transfer
+  const outputPass = new OutputPass();
+  composer.addPass(outputPass);
+
+  let currentDpr = renderer.getPixelRatio();
+  let currentWidth = window.innerWidth;
+  let currentHeight = window.innerHeight;
+
+  const resize = (width: number, height: number, dpr: number) => {
+    if (width <= 0 || height <= 0) return;
+
+    const dprChanged = dpr !== currentDpr;
+    const sizeChanged = width !== currentWidth || height !== currentHeight;
+
+    if (dprChanged) {
+      currentDpr = dpr;
+      composer.setPixelRatio(dpr);
+    }
+    if (sizeChanged) {
+      currentWidth = width;
+      currentHeight = height;
+      composer.setSize(width, height);
+    }
+
+    renderer.getDrawingBufferSize(drawingSize);
+    asciiPass.uniforms.uResolution.value.copy(drawingSize);
     asciiPass.uniforms.uCellSize.value.set(
-      Math.max(2, Math.round(asciiConfig.cellWidth * dpr)),
-      Math.max(2, Math.round(asciiConfig.cellHeight * dpr)),
+      Math.max(2, Math.round(config.cellWidth * dpr)),
+      Math.max(2, Math.round(config.cellHeight * dpr)),
     );
   };
-
-  syncResolution(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
 
   return {
     composer,
     bloomPass,
     asciiPass,
-    atlas,
-    resize: syncResolution,
+    outputPass,
+    get atlas() {
+      return atlas;
+    },
+    resize,
     updateAsciiConfig(next, dpr) {
-      Object.assign(asciiConfig, next);
-      asciiPass.uniforms.uCellSize.value.set(
-        Math.max(2, Math.round(asciiConfig.cellWidth * dpr)),
-        Math.max(2, Math.round(asciiConfig.cellHeight * dpr)),
-      );
-      asciiPass.uniforms.uEdgeThreshold.value = asciiConfig.edgeThreshold;
-      asciiPass.uniforms.uEnableEdges.value = asciiConfig.enableEdges ? 1 : 0;
-      asciiPass.uniforms.uDitherStrength.value = asciiConfig.ditherStrength;
-      asciiPass.uniforms.uBgTint.value.set(...asciiConfig.bgTint);
+      const rampChanged = next.ramp !== undefined && next.ramp !== config.ramp;
+      const edgeCharsChanged =
+        next.edgeChars !== undefined && next.edgeChars !== config.edgeChars;
+
+      Object.assign(config, next);
+      if (next.bgTint) {
+        config.bgTint = [...next.bgTint];
+      }
+
+      if (rampChanged || edgeCharsChanged) {
+        const nextAtlas = createPixelGlyphAtlas({
+          ramp: config.ramp,
+          edgeChars: config.edgeChars,
+        });
+        atlas.texture.dispose();
+        atlas = nextAtlas;
+        applyAtlasUniforms(atlas);
+      }
+
+      applyScalarUniforms(dpr);
     },
     dispose() {
       atlas.texture.dispose();
-      renderTarget.dispose();
+      renderPass.dispose();
+      bloomPass.dispose();
+      asciiPass.dispose();
+      outputPass.dispose();
       composer.dispose();
     },
   };
